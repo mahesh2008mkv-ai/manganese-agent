@@ -33,3 +33,4 @@ module.exports = async (req, res) => {
     res.status(502).json({error: 'Could not reach the AI. Try again.'});
   }
 };
+module.exports.config = {maxDuration: 60};
