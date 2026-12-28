@@ -2,35 +2,28 @@ module.exports = async (req, res) => {
   if (req.method !== 'POST') return res.status(405).json({error: 'Use POST'});
   const q = String((req.body && req.body.q) || '').trim().slice(0, 500);
   if (!q) return res.status(400).json({error: 'Type a question.'});
-
-  const rules = 'You are a manganese research agent. For a district question, give a plain-text report with these headings: Reported reserves and resources (figure, year, source), Known mines, Geology, Satellite clues to check, Limitations, Next steps. Never invent figures. If none is found, say so, and label state figures as state figures. Satellite clues do not prove manganese. If no district is named, ask for it. Keep under 300 words.';
-
-  const ask = search => fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY},
-    body: JSON.stringify({
-      systemInstruction: {parts: [{text: rules}]},
-      contents: [{role: 'user', parts: [{text: q}]}],
-      ...(search && {tools: [{google_search: {}}]})
-    })
-  });
-
-  try {
-    let r = await ask(true);
-    if (!r.ok) r = await ask(false);
-    const d = await r.json();
-    const c = d.candidates?.[0];
-    let answer = (c?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
-    if (!answer) {
-      console.error(r.status, d.error?.message);
-      return res.status(502).json({error: 'The AI is busy. Try again later.'});
+  const rules = 'You are a manganese research agent. For a district, report: reserves (figure, year, source), known mines, geology, limitations, next steps. Never invent figures. Satellite clues do not prove manganese. If no district is named, ask for it. Under 300 words.';
+  let status = 0;
+  for (const [model, search] of [['gemini-3.8-flash', true], ['gemini-3.8-flash', false], ['gemini-3.5-flash-lite', false]]) {
+    try {
+      const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY},
+        body: JSON.stringify({
+          systemInstruction: {parts: [{text: rules}]},
+          contents: [{role: 'user', parts: [{text: q}]}],
+          ...(search && {tools: [{google_search: {}}]})
+        })
+      });
+      status = r.status;
+      const d = await r.json();
+      const answer = (d.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
+      if (answer) return res.status(200).json({answer: answer + (search ? '' : '\n\nNo web search used. Verify these facts.')});
+      console.error(model, status, d.error?.message);
+    } catch (e) {
+      console.error(model, e.message);
     }
-    const sources = [...new Set((c.groundingMetadata?.groundingChunks || []).map(g => g.web?.title).filter(Boolean))];
-    answer += sources.length ? '\n\nSources: ' + sources.join(', ') : '\n\nNo web sources were used, so verify these facts.';
-    res.status(200).json({answer});
-  } catch (e) {
-    console.error(e.message);
-    res.status(502).json({error: 'Could not reach the AI. Try again.'});
   }
+  res.status(502).json({error: 'AI error ' + status + '. Please try again.'});
 };
 module.exports.config = {maxDuration: 60};
