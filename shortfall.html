@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Production shortfall prediction</title>
+<style>
+  body{margin:0;padding:12px;font:16px/1.5 system-ui,Roboto,sans-serif;color:#111}
+  h2{color:#8b3a9e;margin:0 0 4px}
+  label{display:block;font-weight:700;margin:14px 0 6px}
+  input,textarea{box-sizing:border-box;width:100%;font:inherit;padding:12px;border:1px solid #777;border-radius:3px}
+  button{font:inherit;padding:12px 18px;margin:14px 8px 0 0;border:1px solid #777;border-radius:3px;background:#efefef;cursor:pointer}
+  #out{margin-top:14px;padding:12px;background:#f3eef7;border-radius:6px}
+  #out:empty{display:none}
+</style>
+</head>
+<body>
+<h2>Production shortfall prediction</h2>
+<div>Estimates next month's manganese output from past months and rainfall.</div>
+
+<label for="district">District (to include rainfall)</label>
+<input id="district" placeholder="For example: Balaghat or Bellary">
+<label for="past">Monthly production in tonnes, oldest first, separated by commas</label>
+<textarea id="past" rows="3" placeholder="880, 890, 870, 860, 840, 790, 660, 640"></textarea>
+<label for="last">Month of the latest figure</label>
+<input id="last" type="month">
+<label for="target">Monthly target in tonnes</label>
+<input id="target" type="number" min="1" placeholder="850">
+<button id="go" type="button">Predict next month</button>
+<button id="sample" type="button">Use sample numbers</button>
+<div id="out" aria-live="polite"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+let isSample = false, run = 0;
+
+// Makes the frame on the main page as tall as this page
+const resize = () => { if (window.frameElement) frameElement.style.height = (document.body.offsetHeight + 10) + "px"; };
+const show = html => { $("out").innerHTML = html; resize(); };
+
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+
+async function rainfall(place) {
+  const g = await getJSON("https://geocoding-api.open-meteo.com/v1/search?count=10&countryCode=IN&name=" + encodeURIComponent(place));
+  const p = (g.results || [])[0];
+  if (!p) throw new Error("place not found");
+  const end = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
+  const d = (await getJSON("https://archive-api.open-meteo.com/v1/archive?latitude=" + p.latitude + "&longitude=" + p.longitude +
+    "&start_date=2021-01-01&end_date=" + end + "&daily=precipitation_sum&timezone=Asia%2FKolkata")).daily;
+  const total = {}, days = {};
+  d.time.forEach((t, i) => {
+    const v = d.precipitation_sum[i];
+    if (v === null) return;
+    const k = t.slice(0, 7);
+    total[k] = (total[k] || 0) + v;
+    days[k] = (days[k] || 0) + 1;
+  });
+  const full = k => { const [y, m] = k.split("-").map(Number); return days[k] === new Date(y, m, 0).getDate(); };
+  const typical = m => {
+    const v = Object.keys(total).filter(k => +k.slice(5) === m && +k.slice(0, 4) <= 2025 && full(k)).map(k => total[k]);
+    return v.reduce((a, b) => a + b, 0) / (v.length || 1);
+  };
+  return date => {   // rain for a month, in units of 100 mm
+    const k = date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0");
+    return (full(k) ? total[k] : typical(date.getMonth() + 1)) / 100;
+  };
+}
+
+// Least-squares regression (the machine learning step)
+function fit(X, y) {
+  const n = X[0].length;
+  const M = Array.from({length:n}, (_, i) => [
+    ...Array.from({length:n}, (_, j) => X.reduce((s, r) => s + r[i] * r[j], 0)),
+    X.reduce((s, r, k) => s + r[i] * y[k], 0)]);
+  for (let c = 0; c < n; c++) {
+    let best = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[best][c])) best = r;
+    [M[c], M[best]] = [M[best], M[c]];
+    if (Math.abs(M[c][c]) < 1e-9) return null;
+    for (let r = 0; r < n; r++) if (r !== c) {
+      const f = M[r][c] / M[c][c];
+      for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  return M.map((r, i) => r[n] / r[i]);
+}
+
+async function predict() {
+  const id = ++run;
+  const y = $("past").value.split(",").map(s => s.trim() === "" ? NaN : Number(s));
+  const target = Number($("target").value), last = $("last").value;
+  if (y.length < 3 || y.some(v => !isFinite(v) || v < 0) || !(target > 0) || !last) {
+    show("Enter at least 3 monthly figures separated by commas (no commas inside a number), the latest month and a target above 0.");
+    return;
+  }
+  const [yr, mo] = last.split("-").map(Number);
+  const dates = Array.from({length:y.length + 1}, (_, i) => new Date(yr, mo - y.length + i, 1));
+  const place = $("district").value.trim();
+  let rainOf = null, note = "Add a district and 8 or more months to include rainfall.";
+  if (place && y.length >= 8) {
+    show("Checking rainfall...");
+    try { rainOf = await rainfall(place); }
+    catch (e) { note = "Rainfall could not be loaded, so only the trend was used."; }
+    if (id !== run) return;
+  }
+  let rows = dates.map((_, i) => [1, i]), w = null, usedRain = false;
+  if (rainOf) {
+    const withRain = dates.map((d, i) => [1, i, rainOf(d)]);
+    w = fit(withRain.slice(0, y.length), y);
+    if (w) { rows = withRain; usedRain = true; }
+    else note = "Rainfall did not vary enough, so only the trend was used.";
+  }
+  if (!w) w = fit(rows.slice(0, y.length), y);
+  const value = Math.max(0, w.reduce((s, v, i) => s + v * rows[y.length][i], 0));
+  const gap = target - value, next = dates[y.length];
+  let text = (isSample ? "<b>SAMPLE NUMBERS, not real data.</b><br>" : "") +
+    "Estimate for " + MONTHS[next.getMonth()] + " " + next.getFullYear() + ": <b>" + Math.round(value) + " t</b><br>" +
+    (gap > 0
+      ? "<b style='color:#b3261e'>Likely shortfall: " + Math.round(gap) + " t (" + Math.round(gap / target * 100) + "% below target)</b><br>Check machine breakdowns, staffing, transport and rain disruption."
+      : "<b style='color:#1d7a4c'>On track to meet the target.</b>") + "<br><small>";
+  text += usedRain
+    ? "Based on trend and rainfall. In these figures, each extra 100 mm of rain goes with about " +
+      Math.abs(Math.round(w[2])) + " t " + (w[2] < 0 ? "less" : "more") + " production."
+    : note;
+  show(text + "</small>");
+}
+
+const prev = new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1);
+$("last").value = prev.getFullYear() + "-" + String(prev.getMonth() + 1).padStart(2, "0");
+$("go").onclick = predict;
+$("past").oninput = () => isSample = false;
+$("sample").onclick = () => {
+  $("past").value = "880, 890, 870, 860, 840, 790, 660, 640, 690, 760, 820, 835";
+  $("target").value = 850;
+  if (!$("district").value) $("district").value = "Balaghat";
+  isSample = true;
+  predict();
+};
+window.onload = window.onresize = resize;
+</script>
+</body>
+</html>
