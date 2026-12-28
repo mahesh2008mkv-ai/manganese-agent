@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manganese Research Agent</title>
+<style>
+:root{color-scheme:light dark}
+body{margin:0;font:16px/1.5 system-ui,sans-serif}
+main{padding:12px}
+h1{margin:0;color:#8e3fa3;font-size:1.4rem}
+iframe{width:100%;height:80vh;min-height:520px;border:1px solid #8886;border-radius:8px}
+</style>
+</head>
+<body>
+<main>
+<h1>Manganese Research Agent</h1>
+<p>Search a district or tap a place to see satellite mineral clues. Colours are not proof of manganese.</p>
+<iframe src="https://manganese-mapping.projects.earthengine.app/view/manganese-research-agent" title="Manganese map and results"></iframe>
+<p><a href="https://manganese-mapping.projects.earthengine.app/view/manganese-research-agent" target="_blank" rel="noopener">Open the map full screen</a></p>
+<h2>Ask the research agent</h2>
+<div id="log" aria-live="polite" style="white-space:pre-wrap"></div>
+<textarea id="q" rows="3" maxlength="500" style="width:100%;box-sizing:border-box;font:inherit" placeholder="For example: Where is manganese mined in India?"></textarea>
+<p><button id="go" style="font:inherit;padding:8px 16px">Ask</button></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function add(t) { const p = document.createElement('p'); p.textContent = t; $('log').append(p); return p; }
+$('go').onclick = async () => {
+  const q = $('q').value.trim();
+  if (!q) return;
+  $('go').disabled = true;
+  add('You: ' + q);
+  const out = add('Thinking…');
+  try {
+    const r = await fetch('/api/chat', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({q})});
+    const d = await r.json();
+    out.textContent = d.answer || d.error;
+    if (d.answer) $('q').value = '';
+  } catch (e) { out.textContent = 'Could not get an answer. Try again.'; }
+  $('go').disabled = false;
+};
+</script>
+</body>
+</html>
